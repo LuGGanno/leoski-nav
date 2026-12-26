@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Leoski</title>
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#0F2A43">
+<meta name="color-scheme" content="light">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Leoski">
+<style id="lock-css">
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;min-height:100dvh;background:#0F2A43;color:#fff;font:17px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;display:flex;flex-direction:column;justify-content:center;padding:calc(20px + env(safe-area-inset-top)) 20px calc(20px + env(safe-area-inset-bottom))}
+[hidden]{display:none!important}
+form{width:100%;max-width:420px;margin:0 auto}
+h1{font-size:42px;line-height:1.05;letter-spacing:-.02em;margin:0 0 8px}
+p{margin:0;color:#C9D8E6}
+label{display:block;font-weight:700;margin:26px 0 6px}
+.f{display:flex;background:#fff;border-radius:14px;overflow:hidden}.f:focus-within{outline:3px solid #7CC0FF;outline-offset:2px}
+input{flex:1;min-width:0;min-height:60px;border:0;background:none;color:#0F2A43;font:inherit;font-size:20px;padding:0 0 0 16px;outline:0}
+button{font:inherit;font-weight:700;border:0;cursor:pointer;touch-action:manipulation;min-height:60px}
+#see{background:none;color:#51677B;font-size:15px;padding:0 16px}
+#go{width:100%;margin-top:12px;border-radius:14px;background:#FFC93C;color:#1D1A10;font-size:19px}
+button:active{filter:brightness(.9)}button:focus-visible{outline:3px solid #7CC0FF;outline-offset:2px}#see:focus-visible{outline-offset:-4px}
+#msg{min-height:48px;margin-top:12px;color:#FFC93C;font-weight:600}
+</style>
+</head>
+<body>
+<form id="lock" hidden>
+  <h1 translate="no">Leoski</h1><p>Это личное приложение. Пароль нужен один раз, телефон его запомнит.</p>
+  <label for="pw">Пароль</label>
+  <div class="f"><input id="pw" name="password" type="password" autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck="false" aria-describedby="msg" required><button id="see" type="button" aria-pressed="false">Показать</button></div>
+  <button id="go">Войти</button><p id="msg" role="alert"></p>
+</form>
+<noscript><p>Для работы нужен JavaScript.</p></noscript>
+<script type="module">
+import { keyBytes, saltOf, unseal } from './lock.js';
+const $ = s => document.querySelector(s), hex = b => [...b].map(x => x.toString(16).padStart(2, '0')).join(''), say = t => { $('#msg').textContent = t; };
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+let bin; const load = async () => { if (!bin) { const r = await fetch('app.bin'); if (!r.ok) throw Error(r.status); bin = new Uint8Array(await r.arrayBuffer()); } return bin; };
+const NET = 'Приложение не загрузилось. Проверь интернет и попробуй ещё раз.', OLD = 'Приложение не открылось. Обнови браузер и попробуй ещё раз.';
+
+async function run(files) {
+  const url = globalThis.gvFiles = {}, text = f => new TextDecoder().decode(files[f].bytes);
+  const put = (f, body) => { url[f] = URL.createObjectURL(new Blob([body], { type: files[f].type })); };
+  for (const f of Object.keys(files)) if (!/\.(js|html)$/.test(f)) put(f, files[f].bytes);
+  for (const f of Object.keys(files).filter(f => f.endsWith('.js'))) put(f, text(f).replace(/from '\.\/([^']+)'/g, (_, m) => `from '${url[m]}'`)); // порядок задаёт сборка: сначала то, что импортируют
+  const page = new DOMParser().parseFromString(text('index.html'), 'text/html'); page.querySelectorAll('script').forEach(s => s.remove());
+  $('#lock-css').remove(); document.head.append(...page.querySelectorAll('head > style, head > link[rel=preconnect]')); document.title = page.title; document.body.replaceChildren(...page.body.childNodes);
+  await import(url['app.js']);
+}
+async function enter() {
+  let saved = null; try { saved = localStorage.gvkey; } catch { /* память браузера недоступна */ }
+  if (saved) { try { const files = await unseal(await load(), Uint8Array.from(saved.match(/../g), x => parseInt(x, 16))); if (files) return run(files); } catch { say(NET); } } // ключ не подошёл: пароль сменили
+  $('#lock').hidden = false; load().catch(() => {});
+}
+let busy = false;
+$('#lock').onsubmit = async e => {
+  e.preventDefault(); if (busy) return; const p = $('#pw'); busy = true; say(''); $('#go').textContent = 'Проверяю…';
+  try {
+    let b; try { b = await load(); } catch { return say(NET); }
+    const key = await keyBytes(p.value, saltOf(b)), files = await unseal(b, key);
+    if (!files) { say('Пароль не подошёл. Проверь раскладку и введи ещё раз.'); p.focus(); p.select(); return; }
+    try { localStorage.gvkey = hex(key); navigator.storage?.persist?.(); } catch { /* спросим в следующий раз */ }
+    await run(files);
+  } catch { say(OLD); } finally { busy = false; const g = $('#go'); if (g) g.textContent = 'Войти'; }
+};
+$('#see').onclick = () => { const p = $('#pw'), show = p.type === 'password'; p.type = show ? 'text' : 'password'; $('#see').textContent = show ? 'Скрыть' : 'Показать'; $('#see').setAttribute('aria-pressed', show); p.focus(); };
+enter();
+</script>
+</body>
+</html>
